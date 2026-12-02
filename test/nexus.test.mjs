@@ -29,3 +29,42 @@ test('ASCENSION theatre assets are served under the existing strict CSP',async()
 
 test('fleet completion is based on non-archived work order statuses, not reported estimates',()=>{const s=initial();const a=createTask(s,{title:'A',agent:'Muse',progress:75});const b=createTask(s,{title:'B',agent:'Muse'});const c=createTask(s,{title:'C',agent:'Muse'});updateTask(s,b.id,{status:'done'});updateTask(s,c.id,{status:'archived'});const f=publicState(s).fleet.find(x=>x.agent==='Muse');assert.equal(f.completion,50);assert.equal(f.total,2);assert.equal(f.counts.done,1);assert.equal(publicState(s).fleet.find(x=>x.agent==='Grok').completion,null);assert.equal(a.progress,75);});
 test('reported progress is validated, persisted, audited and editable through the real HTTP API',async()=>instance(async({post,state,dir})=>{assert.equal((await post('/api/tasks',{title:'A',agent:'Muse',progress:101})).status,400);const r=await post('/api/tasks',{title:'A',agent:'Muse',progress:25});assert.equal(r.status,200);const t=(await r.json()).result;assert.equal((await post('/api/tasks/'+t.id,{progress:60,status:'in_progress'})).status,200);const s=await state();assert.equal(s.tasks[0].progress,60);assert.match(s.tasks[0].history.at(-1).action,/60%/);assert.equal(load(dir).tasks[0].progress,60);assert.equal((await post('/api/tasks/'+t.id,{progress:null})).status,200);assert.equal((await state()).tasks[0].progress,null);assert.equal((await post('/api/tasks/'+t.id,{progress:'50'})).status,400);}));
+
+test('CI diagnostics identify failed jobs and steps', async()=>{
+  const {readFailureDiagnostics}=await import('../integrations.mjs');
+  const calls=[];
+  const result=await readFailureDiagnostics('repos/test/repo',[
+    {id:42,status:'completed',conclusion:'failure',attempt:2},
+    {id:43,status:'completed',conclusion:'success'}
+  ],async endpoint=>{
+    calls.push(endpoint);
+    return {total_count:2,jobs:[
+      {id:100,name:'Build',conclusion:'failure',steps:[
+        {name:'Install',conclusion:'success'},
+        {name:'Run tests',conclusion:'failure'}
+      ]},
+      {id:101,name:'Lint',conclusion:'success'}
+    ]};
+  });
+  assert.equal(calls.length,1);
+  assert.equal(calls[0],'repos/test/repo/actions/runs/42/attempts/2/jobs?per_page=50');
+  assert.equal(result[0].status,'ok');
+  assert.equal(result[0].jobs.length,1);
+  assert.equal(result[0].jobs[0].steps[0].name,'Run tests');
+});
+
+test('CI diagnostics handle permission failures and bound requests',async()=>{
+  const {readFailureDiagnostics}=await import('../integrations.mjs');
+  let calls=0;
+  const runs=Array.from({length:10},(_,i)=>({
+    id:i+1,status:'completed',conclusion:'failure'
+  }));
+  const result=await readFailureDiagnostics('repos/test/repo',runs,async()=>{
+    calls++;
+    throw Error('Private credential');
+  });
+  assert.equal(calls,3);
+  assert.equal(result.length,3);
+  assert.ok(result.every(r=>r.status==='unavailable'));
+  assert.doesNotMatch(JSON.stringify(result),/Private credential/);
+});
