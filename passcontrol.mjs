@@ -85,3 +85,107 @@ export function verifyPassControlReceipt(receipt, trustedJwk) {
       .digest('hex')
   });
 }
+
+export function summarizePassControlReceipt(receipt, trustedJwk) {
+  const evidence = verifyPassControlReceipt(receipt, trustedJwk);
+  const payload = JSON.parse(decode(receipt.split('.')[1]).toString('utf8'));
+
+  const reasons = new Set([
+    'per_act',
+    'bad_signature',
+    'replay',
+    'unknown_key',
+    'total'
+  ]);
+
+  if (payload.res?.status !== 'outside') {
+    throw new Error('Unsupported authorization decision');
+  }
+
+  const amount = payload.door?.amount;
+
+  if (
+    !Number.isSafeInteger(amount?.value) ||
+    amount.value < 0 ||
+    amount.currency !== 'EUR'
+  ) {
+    throw new Error('Unsupported transaction amount');
+  }
+
+  if (
+    !Number.isSafeInteger(payload.iat) ||
+    payload.iat < 0 ||
+    payload.iat > 253402300799
+  ) {
+    throw new Error('Invalid receipt timestamp');
+  }
+
+  return Object.freeze({
+    ...evidence,
+    type: 'authorization_receipt',
+    decision: 'refused',
+    reason: reasons.has(payload.door?.reason)
+      ? payload.door.reason
+      : 'unrecognized',
+    amountMinor: amount.value,
+    currency: amount.currency,
+    issuedAt: new Date(payload.iat * 1000).toISOString()
+  });
+}
+
+
+export const PASSCONTROL_LIMIT = 200;
+
+export function validPassControlLedger(rows) {
+  const reasons = [
+    'per_act', 'bad_signature', 'replay',
+    'unknown_key', 'total', 'unrecognized'
+  ];
+  return Array.isArray(rows) &&
+    rows.length <= PASSCONTROL_LIMIT &&
+    rows.every(r =>
+      r && typeof r === 'object' &&
+      Object.keys(r).length === 13 &&
+      r.signatureValid === true &&
+      r.source === 'passcontrol' &&
+      r.environment === 'sandbox' &&
+      r.issuer === ISSUER &&
+      r.receiptVersion === 5 &&
+      r.type === 'authorization_receipt' &&
+      r.decision === 'refused' &&
+      typeof r.keyId === 'string' &&
+      /^[A-Za-z0-9_-]{1,128}$/.test(r.keyId) &&
+      typeof r.evidenceHash === 'string' &&
+      /^[a-f0-9]{64}$/.test(r.evidenceHash) &&
+      reasons.includes(r.reason) &&
+      Number.isSafeInteger(r.amountMinor) &&
+      r.amountMinor >= 0 &&
+      r.currency === 'EUR' &&
+      typeof r.issuedAt === 'string' &&
+      Number.isFinite(Date.parse(r.issuedAt)) &&
+      new Date(r.issuedAt).toISOString() === r.issuedAt
+    ) &&
+    new Set(rows.map(r => r.evidenceHash)).size === rows.length;
+}
+
+export function recordPassControlReceipt(state, receipt, trustedJwk) {
+  const record = summarizePassControlReceipt(receipt, trustedJwk);
+  const rows = Object.hasOwn(state, 'passcontrolReceipts')
+    ? state.passcontrolReceipts : [];
+
+  if (!validPassControlLedger(rows) ||
+      !validPassControlLedger([record])) {
+    throw Error('Invalid PassControl ledger');
+  }
+
+  if (rows.some(r => r.evidenceHash === record.evidenceHash)) {
+    return {duplicate: true, record};
+  }
+
+  if (rows.length >= PASSCONTROL_LIMIT) {
+    throw Error('PassControl ledger capacity reached');
+  }
+
+  state.passcontrolReceipts = [...rows, record];
+  return {duplicate: false, record};
+}

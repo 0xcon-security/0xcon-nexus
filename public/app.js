@@ -33,3 +33,79 @@ function renderHealth(){const p=$('health');p.replaceChildren();for(const [name,
 function render(){ $('demo-banner').hidden=!d.demo;$('connection').textContent=d.demo?'DEMO ONLINE':'LOCAL ONLINE';$('dot').classList.add('online');$('refresh').disabled=d.demo||d.sync.github.busy||d.sync.gitlab.busy;$('refresh').textContent=$('refresh').disabled&&!d.demo?'Syncing…':'↻ Sync';$('settings').disabled=d.demo;$('repo-link').textContent=d.config.github+' ↗';if(!d.demo)$('repo-link').href='https://github.com/'+d.config.github;else $('repo-link').removeAttribute('href');$('source-summary').textContent='GitHub: '+freshness(d.github,d.sync.github)+' · GitLab: '+(d.config.gitlab?freshness(d.gitlab,d.sync.gitlab):'not configured');$('m-active').textContent=num(d.sessions.filter(s=>s.state==='active').length);$('m-tools').textContent=num(d.stats.tools);$('m-prs').textContent=d.github?.health.prs==='ok'?num(d.github.prs.filter(p=>p.state==='open').length):'—';$('m-orders').textContent=num(d.tasks.filter(t=>!['done','archived'].includes(t.status)).length);for(const [id,feed,key,sync] of [['m-ci',d.github,'runs',d.sync.github],['m-gl',d.gitlab,'pipelines',d.sync.gitlab]]){const x=feed?.health[key]==='ok'?feed[key][0]:null,status=x&&(x.conclusion||x.status);$(id).textContent=status?label(status):'—';$(id).className='compact '+tone(status);$(id).title=freshness(feed,sync);}renderAgents();renderFleetProgress();renderGraph();renderMission();renderOrders();renderCharts();renderDelivery();renderEvents();renderUsage();renderHealth();}
 let pending=false;async function poll(force=false){if(pending){if(force)setTimeout(()=>poll(true),100);return;}pending=true;try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw Error('Offline');d=await r.json();render();if(force)renderOrders(true);}catch(e){$('connection').textContent='LOCAL OFFLINE';$('dot').classList.remove('online');}finally{pending=false;}}
 for(const id of ['order-agent','usage-agent','event-filter','order-agent-filter'])for(const a of agents){const o=el('option','',a);o.value=a;$(id).append(o);}for(const b of document.querySelectorAll('[data-close]'))b.onclick=()=>$(b.dataset.close).close();$('new-order').onclick=()=>openOrder();$('order-query').oninput=()=>renderOrders(true);$('order-filter').onchange=()=>renderOrders(true);$('order-agent-filter').onchange=()=>renderOrders(true);$('event-query').oninput=()=>renderEvents(true);$('event-filter').onchange=()=>renderEvents(true);$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'Resume':'Pause';if(!paused)renderEvents(true);};$('order-form').onsubmit=async e=>{e.preventDefault();const v=Object.fromEntries(new FormData(e.target));v.progress=v.progress===''?null:Number(v.progress);const b=e.target.querySelector('button[type=submit]');b.disabled=true;if(await mutate(editing?'/api/tasks/'+editing:'/api/tasks',v)){$('order-dialog').close();notice('Work order saved.');}b.disabled=false;};$('copy-order').onclick=async()=>{const v=Object.fromEntries(new FormData($('order-form')));try{await navigator.clipboard.writeText(`${v.title}\nAgent: ${v.agent}\nPriority: ${v.priority}\n\n${v.notes}`);notice('Brief copied.');}catch{notice('Clipboard unavailable; select and copy the notes manually.');}};$('settings').onclick=()=>{if(!d)return;for(const k of ['github','gitlab','pollSeconds'])$('settings-form').elements[k].value=d.config[k];$('settings-dialog').showModal();};$('settings-form').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button[type=submit]');b.disabled=true;if(await mutate('/api/config',Object.fromEntries(new FormData(e.target)))){$('settings-dialog').close();notice('Settings saved.');}b.disabled=false;};$('new-usage').onclick=()=>{$('usage-form').reset();$('usage-dialog').showModal();};$('usage-form').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button[type=submit]');b.disabled=true;const v=Object.fromEntries(new FormData(e.target));if(await mutate('/api/usage',{agent:v.agent,tokens:Number(v.tokens),cents:Math.round(Number(v.cost)*100),note:v.note})){$('usage-dialog').close();notice('Usage recorded.');}b.disabled=false;};$('refresh').onclick=async()=>{try{await post('/api/refresh');await poll(true);notice('Sync requested.');}catch(e){notice(e.message);}};$('export').onclick=async()=>{try{const r=await post('/api/export');const url=URL.createObjectURL(await r.blob()),a=el('a');a.href=url;a.download='nexus-export.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);notice('Local export requested.');}catch(e){notice(e.message);}};setInterval(()=>{$('clock').textContent=new Date().toLocaleString();},1000);setInterval(poll,1500);poll();
+
+
+;(() => {
+  const panel = document.getElementById('pc-receipts');
+  const status = document.getElementById('pc-status');
+  if (!panel || !status) return;
+
+  let busy = false;
+
+  function line(parent, label, value) {
+    const p = document.createElement('p');
+    const strong = document.createElement('strong');
+    strong.textContent = label + ': ';
+    p.append(strong, document.createTextNode(String(value)));
+    parent.append(p);
+  }
+
+  async function refreshPassControl() {
+    if (busy) return;
+    busy = true;
+
+    try {
+      const response = await fetch('/api/passcontrol/receipts', {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(5000)
+      });
+
+      if (!response.ok) throw Error('Unavailable');
+
+      const data = await response.json();
+
+      if (!Array.isArray(data.receipts)) {
+        throw Error('Invalid evidence');
+      }
+
+      panel.replaceChildren();
+
+      status.textContent =
+        (data.enabled ? 'IMPORT ENABLED' : 'IMPORT DISABLED') +
+        ' | SANDBOX | ' + data.receipts.length +
+        ' retained receipt(s)';
+
+      for (const r of [...data.receipts].reverse()) {
+        const item = document.createElement('article');
+
+        line(item, 'Signature',
+          r.signatureValid === true
+            ? 'VERIFIED AT IMPORT'
+            : 'UNVERIFIED');
+
+        line(item, 'Decision', r.decision.toUpperCase());
+        line(item, 'Reason', r.reason);
+        line(item, 'Requested amount',
+          (r.amountMinor / 100).toFixed(2) + ' ' + r.currency);
+        line(item, 'Issued at', r.issuedAt);
+        line(item, 'Source', r.issuer);
+
+        line(item, 'SHA-256', r.evidenceHash);
+
+        panel.append(item, document.createElement('hr'));
+      }
+
+      if (!data.receipts.length) {
+        panel.textContent = 'No authorization receipts imported.';
+      }
+    } catch {
+      panel.replaceChildren();
+      status.textContent = 'PASSCONTROL EVIDENCE UNAVAILABLE';
+    } finally {
+      busy = false;
+    }
+  }
+
+  refreshPassControl();
+  setInterval(refreshPassControl, 3000);
+})();
