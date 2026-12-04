@@ -20,4 +20,6 @@ jobs:
         with:
           node-version: '22'
       - name: Application tests
-        run: node --test test/nexus.test.mjs
+        run: npm test
+      - name: Release integrity
+        run: npm run verify
